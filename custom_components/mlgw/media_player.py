@@ -31,6 +31,7 @@ Gateway (Pict and Snd status)
 
 import asyncio
 import logging
+import time
 
 from homeassistant.components.media_player import (
     MediaPlayerEntity,
@@ -244,8 +245,11 @@ class BeoSpeaker(MediaPlayerEntity):
         # (e.g. "N. MUSIC"); derive it from the Beo4 select code so bus telegrams match.
         self._sources = [dict(_s) for _s in sources]
         for _s in self._sources:
+            # (not for sources selected by a command sequence, e.g. an N.MUSIC playlist,
+            # which would otherwise be indistinguishable from the plain source)
             if (
                 not _s.get("statusID")
+                and len(_s.get("selectCmds", [])) <= 1
                 and _s.get("selectID") in beo4_commanddict
             ):
                 _bus_id = reverse_ml_selectedsourcedict.get(
@@ -685,6 +689,17 @@ class BeoSpeaker(MediaPlayerEntity):
 
     def set_source(self, source):
         """To be called by the gateway to set the source (the source is a statusID e.g., radio=0x6f)."""
+        # keep the current source if it already is that bus source (a command sequence
+        # such as N.MUSIC + playlist digit shares the bus ID with the plain source)
+        if self._source is not None and self._source in self._source_names:
+            _cur = self._sources[self._source_names.index(self._source)]
+            if _cur["statusID"] == source or (
+                _cur["statusID"] in (0, None)
+                and source in ml_selectedsourcedict
+                and _cur["selectID"] == statusID_to_selectID(source)
+            ):
+                self.schedule_update_ha_state()
+                return
         # find the source based on the source ID
         for _x in self._sources:
             if _x["statusID"] == source or _x["selectID"] == statusID_to_selectID(
@@ -760,6 +775,15 @@ class BeoSpeaker(MediaPlayerEntity):
                     self._gateway.mlgw_send_beo4_select_source(
                         self._mln, dest, cmd, sec, link
                     )
+                    # a source can be selected by a sequence of Beo4 commands (e.g. the
+                    # source key followed by Go, or by a digit); send the rest of it too
+                    for _next in source_info["selectCmds"][1:]:
+                        if _next.get("cmd") is None:
+                            continue
+                        time.sleep(0.3)
+                        self._gateway.mlgw_send_beo4_cmd(
+                            self._mln, dest, _next["cmd"], sec, link
+                        )
             elif source_info["format"] == "F20":  # Network Link / BeoOne sources
                 unit = source_info["selectCmds"][0]["unit"]
                 cmd = source_info["selectCmds"][0]["cmd"]
