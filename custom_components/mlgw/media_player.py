@@ -775,6 +775,15 @@ class BeoSpeaker(MediaPlayerEntity):
                     self._gateway.mlgw_send_beo4_select_source(
                         self._mln, dest, cmd, sec, link
                     )
+                    # N.MUSIC only selects and does not start playing on its own
+                    if (
+                        ml_selectedsourcedict.get(source_info["statusID"]) == "N.MUSIC"
+                        and len(source_info["selectCmds"]) == 1
+                    ):
+                        time.sleep(0.5)
+                        self._gateway.mlgw_send_beo4_cmd(
+                            self._mln, dest, BEO4_CMDS.get("GO / PLAY"), sec, link
+                        )
                     # a source can be selected by a sequence of Beo4 commands (e.g. the
                     # source key followed by Go, or by a digit); send the rest of it too
                     for _next in source_info["selectCmds"][1:]:
