@@ -840,8 +840,8 @@ def decode_ml_to_dict(telegram) -> dict:
     if telegram[7] == 0x0B:
         decoded["payload"]["info_type"] = telegram[10]
         _s = ""
-        for i in range(0, telegram[8] - 14):
-            _s = _s + chr(telegram[i + 24])
+        # text is in the Beosound code page (CP850-compatible: "Être" arrives as d2 74 72 65)
+        _s = bytes(telegram[24 : 24 + telegram[8] - 14]).decode("cp850", "replace")
         decoded["payload"]["info_value"] = _s
     # beo4 command
     if telegram[7] == 0x0D:

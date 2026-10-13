@@ -336,7 +336,9 @@ class BeoSpeaker(MediaPlayerEntity):
                             )
 
                 # handle the extended source information and fill in some info for the UI
-                if _event.data["from_device"] == "AUDIO_MASTER":
+                # N.MUSIC / N.RADIO announce themselves from SOURCE_CENTER rather than
+                # AUDIO_MASTER, so identify the sender by the source it announces for.
+                if _event.data["from_device"] in ("AUDIO_MASTER", "SOURCE_CENTER"):
                     if _event.data["payload_type"] == "DISPLAY_SOURCE":
                         if self.source is not None:
                             _statusID = self._sources[
@@ -346,46 +348,11 @@ class BeoSpeaker(MediaPlayerEntity):
                                 self.clear_media_info()
                                 self._media_content_type = MediaType.MUSIC
                     elif _event.data["payload_type"] == "EXTENDED_SOURCE_INFORMATION":
-                        if self.source is not None:
-                            _statusID = self._sources[
-                                self._source_names.index(self.source)
-                            ]["statusID"]
-                            if (
-                                _statusID != 0x97
-                                and _statusID in ml_selectedsource_type_dict["AUDIO"]
-                            ):
-                                if (
-                                    _event.data["orig_src"] == "RADIO"
-                                    or _event.data["orig_src"] == "N.RADIO"
-                                ):
-                                    if _event.data["payload"]["info_type"] == 2:
-                                        self._media_artist = _event.data["payload"][
-                                            "info_value"
-                                        ]
-                                    elif _event.data["payload"]["info_type"] == 3:
-                                        _country = _event.data["payload"]["info_value"]
-                                        self._media_artist += f" / {_country}"
-                                    elif _event.data["payload"]["info_type"] == 4:
-                                        self._media_title = _event.data["payload"][
-                                            "info_value"
-                                        ]
-                                elif (
-                                    _event.data["orig_src"] == "A.MEM"
-                                    or _event.data["orig_src"] == "N.MUSIC"
-                                    or _event.data["orig_src"] == "CD"
-                                ):
-                                    if _event.data["payload"]["info_type"] == 2:
-                                        self._media_album_name = _event.data["payload"][
-                                            "info_value"
-                                        ]
-                                    elif _event.data["payload"]["info_type"] == 3:
-                                        self._media_artist = _event.data["payload"][
-                                            "info_value"
-                                        ]
-                                    elif _event.data["payload"]["info_type"] == 4:
-                                        self._media_title = _event.data["payload"][
-                                            "info_value"
-                                        ]
+                        self._handle_extended_source_info(
+                            _event.data["orig_src"],
+                            _event.data["payload"]["info_type"],
+                            _event.data["payload"]["info_value"],
+                        )
 
                 # setup STATE ON/OFF through "beo4 key" events on the ML bus
                 if _event.data["to_device"] == "AUDIO_MASTER":
@@ -409,6 +376,67 @@ class BeoSpeaker(MediaPlayerEntity):
         if self._gateway._connectedML:
             self._stop_listening()
 
+    # Placeholders the sources send when a field is empty
+    _EXTENDED_INFO_PLACEHOLDERS = ("", "unknown", "undefined", "none")
+
+    def _handle_extended_source_info(self, orig_src, info_type, info_value):
+        """Map an EXTENDED_SOURCE_INFORMATION telegram onto the media attributes.
+
+        N.MUSIC / A.MEM / CD: 1 genre, 2 album, 3 artist, 4 track title.
+        RADIO / N.RADIO: 2 genre, 3 country, 4 station / RDS text. N.RADIO's type 1
+        is uninitialised memory, so it is ignored.
+        Types 5 (Beo4 button) and 6 ("Unknown") carry nothing useful.
+        """
+        if self.source is None:
+            return
+        _entry = self._sources[self._source_names.index(self.source)]
+        _src = (orig_src or "").upper()
+        _sid = reverse_ml_selectedsourcedict.get(_src)
+        # the configured source's statusID can differ from the bus ID (e.g. "N. MUSIC"
+        # as named by the gateway), so also match on the Beo4 select code
+        if _sid is None or _sid == 0x97 or _sid not in ml_selectedsource_type_dict["AUDIO"]:
+            return
+        if _entry["statusID"] != _sid and _entry["selectID"] != BEO4_CMDS.get(_src):
+            _LOGGER.debug(
+                "BeoSpeaker %s: ignoring %s info, current source is %s (statusID %s, selectID %s)",
+                self._name, orig_src, self.source, _entry["statusID"], _entry["selectID"],
+            )
+            return
+
+        value = (info_value or "").strip()
+        if value.lower().startswith("unknown ") or value.lower() in self._EXTENDED_INFO_PLACEHOLDERS:
+            value = None
+
+        if orig_src in ("RADIO", "N.RADIO"):
+            if info_type == 2:
+                self._radio_genre = value
+            elif info_type == 3:
+                self._radio_country = value
+            elif info_type == 4:
+                self._media_title = value
+            else:
+                return
+            self._media_artist = (
+                " / ".join(v for v in (self._radio_genre, self._radio_country) if v)
+                or None
+            )
+        elif orig_src in ("A.MEM", "N.MUSIC", "CD"):
+            if info_type == 2:
+                self._media_album_name = value
+            elif info_type == 3:
+                self._media_artist = value
+            elif info_type == 4:
+                self._media_title = value
+            elif info_type == 5:
+                # the Beo4 colour button this playlist is stored on
+                self._media_playlist = value.capitalize() if value else None
+            else:
+                return
+        else:
+            return
+        self._media_content_type = MediaType.MUSIC
+        self.schedule_update_ha_state()
+
     def clear_media_info(self):
         """Clear out the information about the current track/channel."""
         self._media_content_type = None
@@ -419,6 +447,9 @@ class BeoSpeaker(MediaPlayerEntity):
         self._media_album_artist = None
         self._media_channel = None
         self._media_image_url = None
+        self._radio_genre = None
+        self._radio_country = None
+        self._media_playlist = None
 
     def set_source_info(self, sourceID, channel_track=0):
         """Fill in channel number, name and icon for the UI, if the source ID matches the current source."""
@@ -430,6 +461,13 @@ class BeoSpeaker(MediaPlayerEntity):
                 self._playing = True
 
             if channel_track == self._media_channel:  # no cange
+                return
+            # track based sources keep their metadata while the track number is unchanged
+            if (
+                ml_selectedsourcedict[_statusID] in ["DVD", "DVD2", "CD", "N.MUSIC"]
+                and self._media_content_type == MediaType.MUSIC
+                and channel_track == (self._media_track or 0)
+            ):
                 return
 
             # set the media type
@@ -455,7 +493,9 @@ class BeoSpeaker(MediaPlayerEntity):
                     self._media_title = None
             elif ml_selectedsourcedict[_statusID] in ["DVD", "DVD2", "CD", "N.MUSIC"]:
                 self._media_track = channel_track
-                self._media_title = f"Track {self._media_track}"
+                # N.MUSIC does not report a track number (0); its title arrives as metadata
+                if channel_track > 0:
+                    self._media_title = f"Track {self._media_track}"
 
             self.schedule_update_ha_state()
 
@@ -573,6 +613,11 @@ class BeoSpeaker(MediaPlayerEntity):
     def media_artist(self):
         """Artist of current playing media, music track only."""
         return self._media_artist
+
+    @property
+    def media_playlist(self):
+        """Playlist (Beo4 colour button) of the current track."""
+        return self._media_playlist
 
     @property
     def media_album_name(self):
