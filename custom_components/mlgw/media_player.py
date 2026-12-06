@@ -293,6 +293,10 @@ class BeoSpeaker(MediaPlayerEntity):
         self._gateway = gateway
         self._pwon = False
         self._playing = False
+        # whether the device was on before the source request that is under way, and
+        # when select_source() last sent one
+        self._on_before_request = False
+        self._select_sent_at = None
         self._source = self._gateway.default_source
         self._selected_at = None
         self._stop_listening = None
@@ -325,7 +329,15 @@ class BeoSpeaker(MediaPlayerEntity):
                             _event.data["payload"]["source"],
                             self._ml,
                         )
-                        # reflect that the device is on and store the requested source
+                        # reflect that the device is on and store the requested source.
+                        # A request seen right after select_source() is the device acting on
+                        # it, and select_source() has noted what the device was doing before.
+                        if (
+                            self._select_sent_at is None
+                            or time.monotonic() - self._select_sent_at > 5
+                        ):
+                            self._on_before_request = self._pwon
+                        self._select_sent_at = None
                         self._pwon = True
                         self._playing = True
 
@@ -384,6 +396,24 @@ class BeoSpeaker(MediaPlayerEntity):
                     ):
                         self.clear_media_info()
                         self.set_source(_event.data["payload"]["sourceID"])
+                    # The master cannot provide the source I asked for. A device that was
+                    # off stays off; what one that was playing does then is not known.
+                    elif (
+                        _event.data["payload_type"] == "TRACK_INFO"
+                        and _event.data["payload"]["subtype"] == "Source Not Available"
+                    ):
+                        _LOGGER.debug(
+                            "ML: source %s not available to device %s",
+                            _event.data["payload"]["source"],
+                            self._ml,
+                        )
+                        self._select_sent_at = None
+                        if not self._on_before_request:
+                            self._pwon = False
+                            self._playing = False
+                            self.clear_media_info()
+                            if self.hass is not None:
+                                self.schedule_update_ha_state()
                     # I received a Track Information Long packet - which means I am on
                     elif _event.data["payload_type"] == "TRACK_INFO_LONG":
                         if (
@@ -873,6 +903,8 @@ class BeoSpeaker(MediaPlayerEntity):
             _LOGGER.debug("BeoSpeaker: trying to select source: %s", source)
             source_info = self._sources[self._source_names.index(source)]
 
+            self._on_before_request = self._pwon
+            self._select_sent_at = time.monotonic()
             self._pwon = True
             self._playing = True
             self._source = source

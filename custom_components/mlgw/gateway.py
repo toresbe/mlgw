@@ -901,6 +901,13 @@ def decode_ml_to_dict(telegram) -> dict:
                 ml_selectedsourcedict, telegram[11]
             )
             decoded["payload"]["sourceID"] = telegram[11]
+        elif telegram[9] == 0x09:
+            # the master's answer to a GOTO_SOURCE for a source it cannot provide
+            decoded["payload"]["subtype"] = "Source Not Available"
+            decoded["payload"]["source"] = _dictsanitize(
+                ml_selectedsourcedict, telegram[11]
+            )
+            decoded["payload"]["sourceID"] = telegram[11]
         else:
             decoded["payload"]["subtype"] = "Undefined"
     # goto source
