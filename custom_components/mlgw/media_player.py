@@ -45,6 +45,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import (
     BEO4_CMDS,
+    beo4_commanddict,
     DOMAIN,
     ML_ID_TIMEOUT,
     MLGW_EVENT_ML_TELEGRAM,
@@ -240,7 +241,22 @@ class BeoSpeaker(MediaPlayerEntity):
         self._source = self._gateway.default_source
         self._stop_listening = None
         self._source_names = source_names
-        self._sources = sources
+        # The gateway config can report statusID 0 for sources that do exist on the bus
+        # (e.g. "N. MUSIC"); derive it from the Beo4 select code so bus telegrams match.
+        self._sources = [dict(_s) for _s in sources]
+        for _s in self._sources:
+            # (not for sources selected by a command sequence, e.g. an N.MUSIC playlist,
+            # which would otherwise be indistinguishable from the plain source)
+            if (
+                not _s.get("statusID")
+                and len(_s.get("selectCmds", [])) <= 1
+                and _s.get("selectID") in beo4_commanddict
+            ):
+                _bus_id = reverse_ml_selectedsourcedict.get(
+                    beo4_commanddict[_s["selectID"]].upper()
+                )
+                if _bus_id is not None:
+                    _s["statusID"] = _bus_id
         self._serial = serial
         self._unique_id = f"{self._serial}-media_player-{self._mln}"
 
@@ -329,6 +345,24 @@ class BeoSpeaker(MediaPlayerEntity):
                         self.set_source(_event.data["payload"]["sourceID"])
                     # I received a Track Information Long packet - which means I am on
                     elif _event.data["payload_type"] == "TRACK_INFO_LONG":
+                        # A source centre (N.MUSIC, N.RADIO, ...) starting to play for me, e.g.
+                        # when selected from the audio master's own front panel, has no
+                        # GOTO_SOURCE or Change Source telegram on the bus, only this.
+                        if (
+                            _event.data["from_device"] == "SOURCE_CENTER"
+                            and _event.data["payload"]["activity"] == "Playing"
+                        ):
+                            _sid = _event.data["payload"]["sourceID"]
+                            _cur = (
+                                self._sources[self._source_names.index(self._source)]["statusID"]
+                                if self._source is not None
+                                else None
+                            )
+                            self._pwon = True
+                            self._playing = True
+                            if _cur != _sid:
+                                self.clear_media_info()
+                            self.set_source(_sid)
                         if (
                             _event.data["payload"]["channel_track"] > 0
                             and _event.data["payload"]["channel_track"] < 0xFF
