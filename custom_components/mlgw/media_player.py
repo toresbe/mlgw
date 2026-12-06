@@ -50,6 +50,7 @@ from .const import (
     MLGW_EVENT_ML_TELEGRAM,
     MLGW_GATEWAY,
     MLGW_GATEWAY_CONFIGURATION_DATA,
+    MLGW_UI_TYPES_WITH_TRANSPORT,
     ml_selectedsource_type_dict,
     ml_selectedsourcedict,
     reverse_ml_destselectordict,
@@ -201,6 +202,21 @@ async def async_create_devices(
 def statusID_to_selectID(statusId):
     """Convert statusID into selectID (e.g., Radio 0x6f ==> 0x81)."""
     return BEO4_CMDS.get(ml_selectedsourcedict.get(statusId).upper())
+
+
+def source_has_transport(source_info):
+    """Tell if the gateway's UI type for a source is one with play / stop / pause.
+
+    Sources from a manual configuration have no UI type. BeoRemote One (F20) sources are
+    left out, because play / stop / pause are sent as Beo4 commands.
+    """
+    if source_info.get("format") != "F0":
+        return False
+    try:
+        _major = int(str(source_info.get("uiType")).split(".")[0])
+    except ValueError:
+        return False
+    return _major in MLGW_UI_TYPES_WITH_TRANSPORT
 
 
 # #########################################################################################
@@ -536,7 +552,15 @@ class BeoSpeaker(MediaPlayerEntity):
         """Flag media player features that are supported."""
         support = SUPPORT_BEO
         if self.source is not None:
-            _statusID = self._sources[self._source_names.index(self.source)]["statusID"]
+            _source = self._sources[self._source_names.index(self.source)]
+            _statusID = _source["statusID"]
+            if source_has_transport(_source):
+                support = (
+                    support
+                    | MediaPlayerEntityFeature.STOP
+                    | MediaPlayerEntityFeature.PLAY
+                    | MediaPlayerEntityFeature.PAUSE
+                )
             if (
                 _statusID in ml_selectedsource_type_dict["AUDIO_PAUSABLE"]
                 or _statusID in ml_selectedsource_type_dict["VIDEO_PAUSABLE"]
