@@ -55,6 +55,8 @@ The implemented `media_player` commands include:
 
 `turn_on, turn_off, select_source, volume_up, volume_down, volume_mute, media_previous_track, media_next_track, media_play, media_stop, media_pause, shuffle_set, repeat_set`
 
+`media_play`, `media_stop`, `media_pause`, `shuffle_set` and `repeat_set` are only offered while the selected source is CD, N.MUSIC, DVD or DVD2. `media_play`, `media_stop` and `media_pause` are also offered for any Beo4 source whose **UI type** on the gateway's *Programming > Sources* page is one with a transport (A.MEM, CD, DVD, Blu-ray, N.MUSIC, TAPE, VTR or V.MEM). So if, say, your TV source is really a streaming box that answers to play and pause, give it the UI type "DVD generic" on the gateway and the controls appear.
+
 ## Home Assistant Events
 
 The more powerful use of this integration is to listen to events on the B&O system to power your automations.

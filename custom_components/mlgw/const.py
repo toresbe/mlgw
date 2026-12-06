@@ -201,6 +201,15 @@ ml_selectedsourcedict = dict(
 
 reverse_ml_selectedsourcedict = {v.upper(): k for k, v in ml_selectedsourcedict.items()}
 
+# The gateway publishes a "UI type" for every source: the installer's choice, on the gateway's
+# Programming > Sources page, of which controls a client should show for it ("major.minor",
+# e.g. "4.0" CD, "8.13" Blu-ray, "15.0" TV). These are the major numbers of the types that
+# stand for something with a transport:
+#   2 A.MEM, 4 CD, 8 DVD / Blu-ray, 9 N.MUSIC, 14 TAPE, 16 VTR, 18 V.MEM
+# The others are 0 Generic, 1 Selection only, 10 N.RADIO, 11 PC, 12 PHONO, 13 RADIO, 15 TV,
+# 19 DTV.
+MLGW_UI_TYPES_WITH_TRANSPORT = (2, 4, 8, 9, 14, 16, 18)
+
 ml_selectedsource_type_dict = dict(
     [
         ("VIDEO", (0x0B, 0x15, 0x16, 0x1F, 0x29, 0x33, 0x3E)),
