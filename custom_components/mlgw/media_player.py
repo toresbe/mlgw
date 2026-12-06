@@ -31,6 +31,7 @@ Gateway (Pict and Snd status)
 
 import asyncio
 import logging
+import time
 
 from homeassistant.components.media_player import (
     MediaPlayerEntity,
@@ -60,6 +61,12 @@ from .const import (
     reverse_ml_selectedsourcedict,
 )
 from .gateway import MasterLinkGateway
+
+# Pause between the Beo4 commands of a source that is selected by a sequence of them.
+SELECT_SEQUENCE_DELAY = 0.3
+# For this long after selecting a source, a request for its bus source seen on the bus is
+# taken to be the product reacting to that selection.
+SELECT_ECHO_WINDOW = 5
 
 SUPPORT_BEO = (
     MediaPlayerEntityFeature.TURN_ON
@@ -287,6 +294,7 @@ class BeoSpeaker(MediaPlayerEntity):
         self._pwon = False
         self._playing = False
         self._source = self._gateway.default_source
+        self._selected_at = None
         self._stop_listening = None
         self._source_names = source_names
         self._sources = [with_status_id(_s) for _s in sources]
@@ -322,7 +330,9 @@ class BeoSpeaker(MediaPlayerEntity):
                         self._playing = True
 
                         self.clear_media_info()
-                        self.set_source(_event.data["payload"]["sourceID"])
+                        self.set_source(
+                            _event.data["payload"]["sourceID"], requested=True
+                        )
                         self.set_source_info(
                             _event.data["payload"]["sourceID"],
                             _event.data["payload"]["channel_track"],
@@ -774,8 +784,38 @@ class BeoSpeaker(MediaPlayerEntity):
             self.clear_media_info()
         self._write_state()
 
-    def set_source(self, source):
-        """To be called by the gateway to set the source (the source is a statusID e.g., radio=0x6f)."""
+    def _is_bus_source(self, source_info, source):
+        """Tell if a configured source is played from that bus source (a statusID)."""
+        if source_info["statusID"] == source:
+            return True
+        return (
+            source in ml_selectedsourcedict
+            and source_info["selectID"] is not None
+            and source_info["selectID"] == statusID_to_selectID(source)
+        )
+
+    def set_source(self, source, requested=False):
+        """To be called by the gateway to set the source (the source is a statusID e.g., radio=0x6f).
+
+        Several configured sources can share one bus source: the gateway offers sources
+        that are selected by a sequence of commands, such as "N.MUSIC A.AUX" (the N.MUSIC
+        key followed by Digit-4), and the bus only ever names N.MUSIC for them. So when the
+        bus reports the bus source of the source that is selected already, that one stays
+        selected. Only a new request for the bus source made at the product (requested)
+        selects the first source configured for it, unless the request is the product
+        reacting to select_source().
+        """
+        if self._source is not None and self._source in self._source_names:
+            _current = self._sources[self._source_names.index(self._source)]
+            if self._is_bus_source(_current, source) and (
+                not requested
+                or (
+                    self._selected_at is not None
+                    and time.monotonic() - self._selected_at < SELECT_ECHO_WINDOW
+                )
+            ):
+                self.schedule_update_ha_state()
+                return
         # find the source based on the source ID
         _selectID = statusID_to_selectID(source)
         for _x in self._sources:
@@ -836,6 +876,7 @@ class BeoSpeaker(MediaPlayerEntity):
             self._pwon = True
             self._playing = True
             self._source = source
+            self._selected_at = time.monotonic()
 
             # traditional sources (Beo4)
             if source_info["format"] == "F0":
@@ -852,6 +893,15 @@ class BeoSpeaker(MediaPlayerEntity):
                     self._gateway.mlgw_send_beo4_select_source(
                         self._mln, dest, cmd, sec, link
                     )
+                    # The gateway can publish a source that takes more than one command,
+                    # e.g. the N.MUSIC key followed by a digit. Send the rest as well.
+                    for _next in source_info["selectCmds"][1:]:
+                        if _next.get("format", "F0") != "F0" or _next.get("cmd") is None:
+                            continue
+                        time.sleep(SELECT_SEQUENCE_DELAY)
+                        self._gateway.mlgw_send_beo4_cmd(
+                            self._mln, dest, _next["cmd"], sec, link
+                        )
             elif source_info["format"] == "F20":  # Network Link / BeoOne sources
                 unit = source_info["selectCmds"][0]["unit"]
                 cmd = source_info["selectCmds"][0]["cmd"]
