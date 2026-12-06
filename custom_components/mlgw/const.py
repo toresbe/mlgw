@@ -219,6 +219,22 @@ ml_selectedsource_type_dict = dict(
     ]
 )
 
+# What the info types of an EXTENDED_SOURCE_INFORMATION telegram mean for each source, as the
+# media player attribute they fill. Radio genre and country are shown together as the artist.
+# Types not listed carry nothing to show: for N.MUSIC 1 is the genre, 5 the coloured list the
+# track is on and 6 always "Unknown"; for N.RADIO 1 is uninitialised memory.
+_ML_TRACK_INFO_FIELDS = {2: "media_album_name", 3: "media_artist", 4: "media_title"}
+_ML_RADIO_INFO_FIELDS = {2: "radio_genre", 3: "radio_country", 4: "media_title"}
+ML_EXTENDED_INFO_FIELDS = {
+    "A.MEM": _ML_TRACK_INFO_FIELDS,
+    "CD": _ML_TRACK_INFO_FIELDS,
+    "N.MUSIC": _ML_TRACK_INFO_FIELDS,
+    "RADIO": _ML_RADIO_INFO_FIELDS,
+    "N.RADIO": _ML_RADIO_INFO_FIELDS,
+}
+# What a source sends in place of a field it has no value for.
+ML_EXTENDED_INFO_PLACEHOLDERS = ("", "unknown genre", "unknown album", "unknown artist")
+
 
 beo4_commanddict = dict(
     [

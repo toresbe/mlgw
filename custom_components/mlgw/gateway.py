@@ -850,6 +850,12 @@ def decode_ml_to_dict(telegram) -> dict:
     # extended source information
     if telegram[7] == 0x0B:
         decoded["payload"]["info_type"] = telegram[10]
+        # The source the information is about. It can differ from the telegram's source
+        # field: a BeoMaster 5 that is the audio master announces N.MUSIC (0x7A) as CD.
+        decoded["payload"]["source"] = _dictsanitize(
+            ml_selectedsourcedict, telegram[14]
+        )
+        decoded["payload"]["sourceID"] = telegram[14]
         _s = ""
         for i in range(0, telegram[8] - 14):
             _s = _s + chr(telegram[i + 24])
