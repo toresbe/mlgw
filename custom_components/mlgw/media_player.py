@@ -30,6 +30,7 @@ Gateway (Pict and Snd status)
 """
 
 import asyncio
+from datetime import timedelta
 import logging
 import time
 
@@ -43,6 +44,8 @@ from homeassistant.const import STATE_OFF, STATE_PAUSED, STATE_PLAYING
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
+from homeassistant.util import dt as dt_util
 
 from .const import (
     BEO4_CMDS,
@@ -77,6 +80,11 @@ SUPPORT_BEO = (
     | MediaPlayerEntityFeature.PREVIOUS_TRACK
     | MediaPlayerEntityFeature.NEXT_TRACK
 )
+
+# A product reports a change when it happens and cannot be asked what it is doing. After a
+# restart or a reload the last known state is therefore all there is. On/off is only taken
+# over if it was saved this recently; the product may have been switched off since.
+RESTORE_STATE_MAX_AGE = timedelta(minutes=15)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -271,7 +279,17 @@ def source_has_transport(source_info):
 #
 
 
-class BeoSpeaker(MediaPlayerEntity):
+class BeoSpeakerSavedAt(ExtraStoredData):
+    """When the state of a BeoSpeaker was saved for restoring."""
+
+    def __init__(self, saved_at) -> None:
+        self.saved_at = saved_at
+
+    def as_dict(self) -> dict:
+        return {"saved_at": self.saved_at.isoformat()}
+
+
+class BeoSpeaker(MediaPlayerEntity, RestoreEntity):
     """BeoSpeaker is a Media Player that represents one MasterLink device (e.g., a speaker or a receiver or TV)."""
 
     def __init__(
@@ -477,6 +495,43 @@ class BeoSpeaker(MediaPlayerEntity):
             self._stop_listening = gateway._hass.bus.async_listen(
                 MLGW_EVENT_ML_TELEGRAM, _beospeaker_message_listener
             )
+
+    @property
+    def extra_restore_state_data(self) -> BeoSpeakerSavedAt:
+        """Stamp the saved state with the time, to tell how old it is when restoring."""
+        return BeoSpeakerSavedAt(dt_util.utcnow())
+
+    async def async_added_to_hass(self) -> None:
+        """Take over the last known source, media information and, if recent, on/off."""
+        await super().async_added_to_hass()
+        if self._pwon:
+            return  # the bus has told us more already
+        last_state = await self.async_get_last_state()
+        if last_state is None:
+            return
+        _attrs = last_state.attributes
+        if _attrs.get("source") in self._source_names:
+            self._source = _attrs["source"]
+
+        last_extra = await self.async_get_last_extra_data()
+        _saved_at = dt_util.parse_datetime(
+            str((last_extra.as_dict() if last_extra else {}).get("saved_at"))
+        )
+        if (
+            last_state.state not in (STATE_PLAYING, STATE_PAUSED)
+            or _saved_at is None
+            or dt_util.utcnow() - _saved_at > RESTORE_STATE_MAX_AGE
+        ):
+            return
+        self._pwon = True
+        self._playing = last_state.state == STATE_PLAYING
+        self._media_content_type = _attrs.get("media_content_type")
+        self._media_track = _attrs.get("media_track")
+        self._media_title = _attrs.get("media_title")
+        self._media_artist = _attrs.get("media_artist")
+        self._media_album_name = _attrs.get("media_album_name")
+        self._media_album_artist = _attrs.get("media_album_artist")
+        self._media_channel = _attrs.get("media_channel")
 
     def __del__(self):
         if self._gateway._connectedML:
