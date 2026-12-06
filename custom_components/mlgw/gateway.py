@@ -584,6 +584,10 @@ class MasterLinkGateway:
                         mlgw_stereoindicatordict, response[13]
                     )
                     self._hass.add_job(self._notify_incoming_MLGW_telegram, decoded)
+                    if self._devices is not None:
+                        for x in self._devices:
+                            if x._mln == sourceMLN:
+                                x.set_volume(response[7], response[5] == 0x01)
                     # if the device picture status is on, then turn on the state in the media_player
                     if self._devices is not None and (
                         response[9] == 0x01 or response[11] == 0x01
