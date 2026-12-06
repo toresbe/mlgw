@@ -47,6 +47,7 @@ from .const import (
     BEO4_CMDS,
     DOMAIN,
     ML_ID_TIMEOUT,
+    MLGW_MAX_VOLUME,
     MLGW_EVENT_ML_TELEGRAM,
     MLGW_GATEWAY,
     MLGW_GATEWAY_CONFIGURATION_DATA,
@@ -243,6 +244,9 @@ class BeoSpeaker(MediaPlayerEntity):
         self._sources = sources
         self._serial = serial
         self._unique_id = f"{self._serial}-media_player-{self._mln}"
+        # as last reported by the product; None until it reports its picture and sound status
+        self._volume = None
+        self._muted = None
 
         # information on the current track
         self.clear_media_info()
@@ -611,6 +615,31 @@ class BeoSpeaker(MediaPlayerEntity):
     def media_channel(self):
         """Channel currently playing."""
         return self._media_channel
+
+    @property
+    def volume_level(self):
+        """Volume level of the media player (0..1), if the product has reported it."""
+        if self._volume is None:
+            return None
+        return min(self._volume, MLGW_MAX_VOLUME) / MLGW_MAX_VOLUME
+
+    @property
+    def is_volume_muted(self):
+        """Whether the sound is muted, if the product has reported it."""
+        return self._muted
+
+    def set_volume(self, volume, muted):
+        """To be called by the gateway when a product reports its picture and sound status.
+
+        volume is the product's own figure, 0 to 90. Only products that report this status
+        have a volume here (see the gateway's help: it must be enabled in the product).
+        """
+        if (volume, muted) == (self._volume, self._muted):
+            return
+        self._volume = volume
+        self._muted = muted
+        if self.hass is not None:
+            self.schedule_update_ha_state()
 
     def set_ml(self, ml: str):
         self._ml = ml

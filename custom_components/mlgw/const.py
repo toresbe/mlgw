@@ -415,6 +415,10 @@ mlgw_soundstatusdict = dict([(0x00, "Not muted"), (0x01, "Muted")])
 
 reverse_mlgw_soundstatusdict = {v.upper(): k for k, v in mlgw_soundstatusdict.items()}
 
+# Volume as reported in a Picture and Sound Status message: 0 to 90 (MLGW Protocol
+# specification, 8.4 Volume level).
+MLGW_MAX_VOLUME = 90
+
 mlgw_speakermodedict = dict(
     [
         (0x01, "Center channel"),
