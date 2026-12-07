@@ -3,16 +3,17 @@
 ------------------------------------------------------------
 Where the current sources get modified. There are 3 places:
 
-Media player entity subscribes to
+Media player entity handles ML telegrams (the _on_... methods of BeoSpeaker)
 GOTO SOURCE
-TRACK INFO
+STATUS INFO
+TRACK INFO (Change Source)
 Media player entity Select Source
 
 Gateway changes media player source
 in _handle_telegram (source status, if the source is not in standby and position>0)
 
 Gateway keeps track of last selected source
-in _ml_thread (GOTO SOURCE)
+in ml_listen (GOTO SOURCE)
 in send beo4 message (select source)
 
 -------------------------------------------------------------
@@ -21,7 +22,8 @@ Where state (ON/OFF) gets modified:
 Media Player
 GOTO SOURCE
 RELEASE
-turn on / Select Source
+TRACK INFO (Source Not Available)
+turn on / turn off / Select Source
 
 Gateway (Pict and Snd status)
 
@@ -418,12 +420,14 @@ class BeoSpeaker(MediaPlayerEntity, RestoreEntity):
             self.set_source_info(payload["sourceID"], payload["channel_track"])
 
     def _on_video_track_info(self, telegram, payload):
+        """I am reporting the channel or track of my video source."""
         if payload["channel_track"] > 0x00 and payload["channel_track"] < 0xFF:
             self.set_source_info(payload["sourceID"], payload["channel_track"])
 
     # The telegram is directed to me --------------------------------------------------
 
     def _on_track_info(self, telegram, payload):
+        """The master tells me about the source I asked for."""
         if payload["subtype"] == "Change Source":
             # I'm being told to change source
             self.clear_media_info()
@@ -455,6 +459,7 @@ class BeoSpeaker(MediaPlayerEntity, RestoreEntity):
     # providing N.MUSIC and N.RADIO) announces its sources itself.
 
     def _on_display_source(self, telegram, payload):
+        """A new announcement of what a source is playing starts."""
         # sent ahead of the extended source information: forget what the
         # previous announcement said, but keep the track or channel
         if self._is_listening_to(telegram["orig_src"]):
@@ -469,6 +474,7 @@ class BeoSpeaker(MediaPlayerEntity, RestoreEntity):
             self._write_media_info()
 
     def _on_extended_source_information(self, telegram, payload):
+        """One item (artist, album, title, genre, ...) of what a source is playing."""
         self._set_extended_source_info(
             telegram["orig_src"],
             payload.get("source"),
