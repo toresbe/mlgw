@@ -176,6 +176,15 @@ class MlgwConnection:
                 awaiting_pong = True
                 continue
             awaiting_pong = False
+            # TEMPORARY diagnostic (integration/v2 only): did the gateway send telegrams so
+            # close together that the old one-telegram-per-recv reader would have lost one?
+            _waiting = len(getattr(reader, "_buffer", b""))
+            if _waiting:
+                _LOGGER.warning(
+                    "MLGW framing check: %d more bytes were already waiting after %s",
+                    _waiting,
+                    telegram.hex(" "),
+                )
             try:
                 self._on_telegram(telegram)
             except Exception:  # noqa: BLE001 - a bad telegram must not end the connection
