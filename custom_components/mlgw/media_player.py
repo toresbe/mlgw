@@ -330,175 +330,182 @@ class BeoSpeaker(MediaPlayerEntity, RestoreEntity):
         # information on the current track
         self.clear_media_info()
 
-        # set up a listener for "RELEASE", "STATUS_INFO" and "GOTO_SOURCE" commands associated with this speaker to
-        # adjust the state. "All Standby" command is managed directly in the MLGW listener in MasterlinkGateway
-
-        def _handle_ml_telegram(_event: Event):
-            if self._ml is not None:
-                # The message comes from me --------------------------------------------------
-                if _event.data["from_device"] == self._ml:
-                    # I am telling the system I am turning off
-                    if _event.data["payload_type"] == "RELEASE":
-                        _LOGGER.debug("ML: RELEASE id %s", self._ml)
-                        self._pwon = False
-                        self._playing = False
-                        self.clear_media_info()
-
-                    # I am telling the system I want a source
-                    elif _event.data["payload_type"] == "GOTO_SOURCE":
-                        _LOGGER.debug(
-                            "ML: GOTO_SOURCE %s on device %s",
-                            _event.data["payload"]["source"],
-                            self._ml,
-                        )
-                        # reflect that the device is on and store the requested source.
-                        # A request seen right after select_source() is the device acting on
-                        # it, and select_source() has noted what the device was doing before.
-                        if (
-                            self._select_sent_at is None
-                            or time.monotonic() - self._select_sent_at > 5
-                        ):
-                            self._on_before_request = self._pwon
-                        self._select_sent_at = None
-                        self._pwon = True
-                        self._playing = True
-
-                        self.clear_media_info()
-                        self.set_source(
-                            _event.data["payload"]["sourceID"], requested=True
-                        )
-                        self.set_source_info(
-                            _event.data["payload"]["sourceID"],
-                            _event.data["payload"]["channel_track"],
-                        )
-
-                    # I am updating the Status of this source
-                    elif _event.data["payload_type"] == "STATUS_INFO":
-                        # special case: I am a Video Device and my source status info changes
-                        # the weird logic tries to figure out multiple source devices.
-                        if _event.data["to_device"] == "MLGW" or (
-                            self._ml == "VIDEO_MASTER"
-                            and _event.data["payload"]["channel_track"] > 0x00
-                            and _event.data["payload"]["channel_track"] < 0xFFFF
-                            and _event.data["payload"]["local_source"] == 0x00
-                        ):
-                            self.set_source(_event.data["payload"]["sourceID"])
-                            if _event.data["payload"]["source"] != "DVD" or (
-                                _event.data["payload"]["source"] == "DVD"
-                                and _event.data["payload"]["local_source"] != 0x00
-                            ):
-                                self.set_source_info(
-                                    _event.data["payload"]["sourceID"],
-                                    _event.data["payload"]["channel_track"],
-                                )
-                        # If I am an Audio Master
-                        if self._ml == "AUDIO_MASTER":
-                            self.set_source(_event.data["payload"]["sourceID"])
-                            self.set_source_info(
-                                _event.data["payload"]["sourceID"],
-                                _event.data["payload"]["channel_track"],
-                            )
-
-                    elif _event.data["payload_type"] == "VIDEO_TRACK_INFO":
-                        if (
-                            _event.data["payload"]["channel_track"] > 0x00
-                            and _event.data["payload"]["channel_track"] < 0xFF
-                        ):
-                            self.set_source_info(
-                                _event.data["payload"]["sourceID"],
-                                _event.data["payload"]["channel_track"],
-                            )
-
-                # The message is directed to me -------------------------------------------------
-                if _event.data["to_device"] == self._ml:
-                    # I'm being told to change source
-                    if (
-                        _event.data["payload_type"] == "TRACK_INFO"
-                        and _event.data["payload"]["subtype"] == "Change Source"
-                    ):
-                        self.clear_media_info()
-                        self.set_source(_event.data["payload"]["sourceID"])
-                    # The master cannot provide the source I asked for. A device that was
-                    # off stays off; what one that was playing does then is not known.
-                    elif (
-                        _event.data["payload_type"] == "TRACK_INFO"
-                        and _event.data["payload"]["subtype"] == "Source Not Available"
-                    ):
-                        _LOGGER.debug(
-                            "ML: source %s not available to device %s",
-                            _event.data["payload"]["source"],
-                            self._ml,
-                        )
-                        self._select_sent_at = None
-                        if not self._on_before_request:
-                            self._pwon = False
-                            self._playing = False
-                            self.clear_media_info()
-                            if self.hass is not None:
-                                self.schedule_update_ha_state()
-                    # I received a Track Information Long packet - which means I am on
-                    elif _event.data["payload_type"] == "TRACK_INFO_LONG":
-                        if (
-                            _event.data["payload"]["channel_track"] > 0
-                            and _event.data["payload"]["channel_track"] < 0xFF
-                        ) or _event.data["payload"]["activity"] == "Playing":
-                            self.set_source_info(
-                                _event.data["payload"]["sourceID"],
-                                _event.data["payload"]["channel_track"],
-                            )
-
-                # handle the extended source information and fill in some info for the UI.
-                # The audio master announces its own sources; a source centre (e.g. a
-                # BeoMaster 5 providing N.MUSIC and N.RADIO) announces its sources itself.
-                if _event.data["from_device"] in ("AUDIO_MASTER", "SOURCE_CENTER"):
-                    if _event.data["payload_type"] == "DISPLAY_SOURCE":
-                        # sent ahead of the extended source information: forget what the
-                        # previous announcement said, but keep the track or channel
-                        if self._is_listening_to(_event.data["orig_src"]):
-                            self._media_artist = None
-                            self._media_album_name = None
-                            self._radio_genre = None
-                            self._radio_country = None
-                            if self._media_title_announced:
-                                self._media_title = None
-                                self._media_title_announced = False
-                            self._media_content_type = MediaType.MUSIC
-                            self._write_media_info()
-                    elif _event.data["payload_type"] == "EXTENDED_SOURCE_INFORMATION":
-                        self._set_extended_source_info(
-                            _event.data["orig_src"],
-                            _event.data["payload"].get("source"),
-                            _event.data["payload"]["info_type"],
-                            _event.data["payload"]["info_value"],
-                        )
-
-                # setup STATE ON/OFF through "beo4 key" events on the ML bus
-                if _event.data["to_device"] == "AUDIO_MASTER":
-                    if _event.data["payload_type"] == "BEO4_KEY":
-                        if self.source is not None:
-                            _statusID = self._sources[
-                                self._source_names.index(self.source)
-                            ]["statusID"]
-                            if _statusID == _event.data["payload"]["sourceID"]:
-                                if _event.data["payload"]["command"] == "Go / Play":
-                                    self._playing = True
-                                elif _event.data["payload"]["command"] == "Stop":
-                                    self._playing = False
-
-        def _beospeaker_message_listener(_event: Event):
-            # The handler changes the entity's state fields directly. Home Assistant only
-            # reads them when told to, so tell it whenever a telegram changed something.
-            _before = self._state_snapshot()
-            try:
-                _handle_ml_telegram(_event)
-            finally:
-                if self._state_snapshot() != _before:
-                    self._write_state()
-
+        # Listen for the telegrams on the ML bus that concern this speaker, to adjust the
+        # state. "All Standby" is managed directly in the MLGW listener in MasterlinkGateway
         if self._gateway._use_mllog:
             self._stop_listening = gateway._hass.bus.async_listen(
-                MLGW_EVENT_ML_TELEGRAM, _beospeaker_message_listener
+                MLGW_EVENT_ML_TELEGRAM, self._ml_telegram_listener
             )
+
+    # ---------------------------------------------------------------------------------
+    # Telegrams from the ML bus. _handle_ml_telegram() picks the handlers for a telegram
+    # from the tables below the handlers; each handler gets the decoded telegram (see
+    # gateway.decode_ml_to_dict) and its payload.
+
+    def _ml_telegram_listener(self, _event: Event):
+        # The handlers change the entity's state fields directly. Home Assistant only
+        # reads them when told to, so tell it whenever a telegram changed something.
+        _before = self._state_snapshot()
+        try:
+            self._handle_ml_telegram(_event.data)
+        finally:
+            if self._state_snapshot() != _before:
+                self._write_state()
+
+    def _handle_ml_telegram(self, telegram: dict):
+        """Hand a telegram to each handler it concerns. Several can apply to one telegram."""
+        if self._ml is None:
+            return
+        payload_type = telegram["payload_type"]
+        for concerns_me, handlers in (
+            (telegram["from_device"] == self._ml, self._ML_FROM_ME),
+            (telegram["to_device"] == self._ml, self._ML_TO_ME),
+            (
+                telegram["from_device"] in ("AUDIO_MASTER", "SOURCE_CENTER"),
+                self._ML_FROM_SOURCE_PROVIDER,
+            ),
+            (telegram["to_device"] == "AUDIO_MASTER", self._ML_TO_AUDIO_MASTER),
+        ):
+            if concerns_me and payload_type in handlers:
+                handlers[payload_type](self, telegram, telegram["payload"])
+
+    # The telegram comes from me ------------------------------------------------------
+
+    def _on_release(self, telegram, payload):
+        """I am telling the system I am turning off."""
+        _LOGGER.debug("ML: RELEASE id %s", self._ml)
+        self._pwon = False
+        self._playing = False
+        self.clear_media_info()
+
+    def _on_goto_source(self, telegram, payload):
+        """I am telling the system I want a source."""
+        _LOGGER.debug("ML: GOTO_SOURCE %s on device %s", payload["source"], self._ml)
+        # reflect that the device is on and store the requested source.
+        # A request seen right after select_source() is the device acting on
+        # it, and select_source() has noted what the device was doing before.
+        if (
+            self._select_sent_at is None
+            or time.monotonic() - self._select_sent_at > 5
+        ):
+            self._on_before_request = self._pwon
+        self._select_sent_at = None
+        self._pwon = True
+        self._playing = True
+
+        self.clear_media_info()
+        self.set_source(payload["sourceID"], requested=True)
+        self.set_source_info(payload["sourceID"], payload["channel_track"])
+
+    def _on_status_info(self, telegram, payload):
+        """I am updating the status of this source."""
+        # special case: I am a Video Device and my source status info changes
+        # the weird logic tries to figure out multiple source devices.
+        if telegram["to_device"] == "MLGW" or (
+            self._ml == "VIDEO_MASTER"
+            and payload["channel_track"] > 0x00
+            and payload["channel_track"] < 0xFFFF
+            and payload["local_source"] == 0x00
+        ):
+            self.set_source(payload["sourceID"])
+            if payload["source"] != "DVD" or (
+                payload["source"] == "DVD" and payload["local_source"] != 0x00
+            ):
+                self.set_source_info(payload["sourceID"], payload["channel_track"])
+        # If I am an Audio Master
+        if self._ml == "AUDIO_MASTER":
+            self.set_source(payload["sourceID"])
+            self.set_source_info(payload["sourceID"], payload["channel_track"])
+
+    def _on_video_track_info(self, telegram, payload):
+        if payload["channel_track"] > 0x00 and payload["channel_track"] < 0xFF:
+            self.set_source_info(payload["sourceID"], payload["channel_track"])
+
+    # The telegram is directed to me --------------------------------------------------
+
+    def _on_track_info(self, telegram, payload):
+        if payload["subtype"] == "Change Source":
+            # I'm being told to change source
+            self.clear_media_info()
+            self.set_source(payload["sourceID"])
+        elif payload["subtype"] == "Source Not Available":
+            # The master cannot provide the source I asked for. A device that was
+            # off stays off; what one that was playing does then is not known.
+            _LOGGER.debug(
+                "ML: source %s not available to device %s", payload["source"], self._ml
+            )
+            self._select_sent_at = None
+            if not self._on_before_request:
+                self._pwon = False
+                self._playing = False
+                self.clear_media_info()
+                if self.hass is not None:
+                    self.schedule_update_ha_state()
+
+    def _on_track_info_long(self, telegram, payload):
+        """I received a Track Information Long packet - which means I am on."""
+        if (
+            payload["channel_track"] > 0 and payload["channel_track"] < 0xFF
+        ) or payload["activity"] == "Playing":
+            self.set_source_info(payload["sourceID"], payload["channel_track"])
+
+    # The telegram comes from the audio master or a source centre ---------------------
+    # They carry the extended source information that fills in some info for the UI.
+    # The audio master announces its own sources; a source centre (e.g. a BeoMaster 5
+    # providing N.MUSIC and N.RADIO) announces its sources itself.
+
+    def _on_display_source(self, telegram, payload):
+        # sent ahead of the extended source information: forget what the
+        # previous announcement said, but keep the track or channel
+        if self._is_listening_to(telegram["orig_src"]):
+            self._media_artist = None
+            self._media_album_name = None
+            self._radio_genre = None
+            self._radio_country = None
+            if self._media_title_announced:
+                self._media_title = None
+                self._media_title_announced = False
+            self._media_content_type = MediaType.MUSIC
+            self._write_media_info()
+
+    def _on_extended_source_information(self, telegram, payload):
+        self._set_extended_source_info(
+            telegram["orig_src"],
+            payload.get("source"),
+            payload["info_type"],
+            payload["info_value"],
+        )
+
+    # The telegram is directed to the audio master ------------------------------------
+
+    def _on_beo4_key(self, telegram, payload):
+        """Set playing / paused through "beo4 key" events on the ML bus."""
+        if self.source is not None:
+            _statusID = self._sources[self._source_names.index(self.source)]["statusID"]
+            if _statusID == payload["sourceID"]:
+                if payload["command"] == "Go / Play":
+                    self._playing = True
+                elif payload["command"] == "Stop":
+                    self._playing = False
+
+    # payload type -> handler, by how the telegram concerns this speaker
+    _ML_FROM_ME = {
+        "RELEASE": _on_release,
+        "GOTO_SOURCE": _on_goto_source,
+        "STATUS_INFO": _on_status_info,
+        "VIDEO_TRACK_INFO": _on_video_track_info,
+    }
+    _ML_TO_ME = {
+        "TRACK_INFO": _on_track_info,
+        "TRACK_INFO_LONG": _on_track_info_long,
+    }
+    _ML_FROM_SOURCE_PROVIDER = {
+        "DISPLAY_SOURCE": _on_display_source,
+        "EXTENDED_SOURCE_INFORMATION": _on_extended_source_information,
+    }
+    _ML_TO_AUDIO_MASTER = {
+        "BEO4_KEY": _on_beo4_key,
+    }
 
     @property
     def extra_restore_state_data(self) -> BeoSpeakerSavedAt:
